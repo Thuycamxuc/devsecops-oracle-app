@@ -35,3 +35,6 @@ def list_employees():
 
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=5000)
+
+def unsafe_query_demo(cur, kw):
+    cur.execute(f"SELECT * FROM app_owner.employees WHERE full_name = '{kw}'")
