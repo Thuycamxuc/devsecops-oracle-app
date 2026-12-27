@@ -1,0 +1,17 @@
+env:
+  contexts:
+    - name: oracle-flask-staging
+      urls:
+        - http://192.168.2.131:5000
+jobs:
+  - type: spider
+    parameters:
+      maxDuration: 1
+  - type: activeScan
+    parameters:
+      maxRuleDurationInMins: 1
+  - type: report
+    parameters:
+      template: traditional-json
+      reportDir: /zap/wrk
+      reportFile: zap.json

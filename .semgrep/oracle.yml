@@ -1,0 +1,10 @@
+rules:
+  - id: oracle-sql-injection-concat
+    patterns:
+      - pattern-either:
+          - pattern: $CUR.execute(f"...")
+          - pattern: $CUR.execute($A + $B)
+          - pattern: $CUR.execute("..." % $X)
+    message: "Phat hien ghep chuoi SQL trong cursor.execute() - Bat buoc dung bind variable!"
+    languages: [python]
+    severity: ERROR

@@ -1,0 +1,8 @@
+gate-1:
+  gitleaks_max: 0
+  semgrep_error_max: 0
+  osv_high_max: 0
+gate-2:
+  trivy_high_critical_max: 0
+gate-3:
+  zap_high_max: 0

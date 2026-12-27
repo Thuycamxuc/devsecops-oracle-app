@@ -1,0 +1,8 @@
+title = "DevSecOps Oracle Gitleaks Config"
+[extend]
+useDefault = true
+
+[[rules]]
+id = "oracle-connection-string"
+description = "Phat hien chuoi ket noi Oracle chua mat khau"
+regex = '''(?i)(oracle|oracledb|dsn).{0,30}(Runtime_123456|Deploy_123456|Oracle_123|password\s*=\s*["'][^"']+["'])'''

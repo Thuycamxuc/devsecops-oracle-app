@@ -1,0 +1,194 @@
+name: DevSecOps Oracle CI/CD Pipeline
+
+on:
+  push:
+    branches: [ "main" ]
+  pull_request:
+    branches: [ "main" ]
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  # ================= GIAI ĐOẠN A (PR & Push - Không cấp quyền bí mật) =================
+  stage-a-scan:
+    name: Stage A - Gitleaks, Semgrep, OSV
+    runs-on: self-hosted
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Run Gitleaks (Secret Scanning)
+        run: |
+          mkdir -p reports
+          gitleaks detect --source . --config .gitleaks.toml --report-format json --report-path reports/gitleaks.json || true
+
+      - name: Run Semgrep (SAST - Oracle Rules)
+        run: |
+          semgrep --config .semgrep/oracle.yml --json -o reports/semgrep.json app/ || true
+
+      - name: Run OSV-Scanner (SCA)
+        run: |
+          osv-scanner --lockfile=app/requirements.txt --format=json > reports/osv.json || true
+
+      - name: Upload Stage A Reports
+        uses: actions/upload-artifact@v4
+        with:
+          name: reports-stage-a
+          path: reports/
+
+  gate-1:
+    name: Gate 1 - Security Policy Check
+    needs: stage-a-scan
+    runs-on: self-hosted
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: reports-stage-a
+          path: reports/
+
+      - name: Evaluate Gate 1 (gate.py)
+        run: python3 .security/gate.py gate-1
+
+      - name: Upload Gate 1 Decision
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: decision-gate-1
+          path: reports/decision-gate-1.json
+
+  # ================= GIAI ĐOẠN B (Chỉ chạy trên nhánh main sau khi hợp nhất) =================
+  stage-b-build-trivy:
+    name: Stage B - Build & Trivy Scan
+    needs: gate-1
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    runs-on: self-hosted
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Trivy Config Scan (Dockerfile)
+        run: |
+          mkdir -p reports
+          trivy config app/Dockerfile --severity HIGH,CRITICAL
+
+      - name: Build Staging Container Image
+        run: docker build -t devsecops-oracle-app:staging ./app
+
+      - name: Trivy Image Scan (Python Libraries)
+        run: |
+          trivy image --vuln-type library --severity HIGH,CRITICAL --ignore-unfixed --format json -o reports/trivy.json devsecops-oracle-app:staging || true
+
+      - name: Upload Stage B Reports
+        uses: actions/upload-artifact@v4
+        with:
+          name: reports-stage-b
+          path: reports/
+
+  gate-2:
+    name: Gate 2 - Container & Config Check
+    needs: stage-b-build-trivy
+    runs-on: self-hosted
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: reports-stage-b
+          path: reports/
+
+      - name: Evaluate Gate 2 (gate.py)
+        run: python3 .security/gate.py gate-2
+
+      - name: Upload Gate 2 Decision
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: decision-gate-2
+          path: reports/decision-gate-2.json
+
+  deploy-staging:
+    name: Deploy Staging (Vault OIDC)
+    needs: gate-2
+    runs-on: self-hosted
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Authenticate Vault via GitHub OIDC & Fetch Secrets
+        id: vault
+        uses: hashicorp/vault-action@v3
+        with:
+          url: http://192.168.2.132:8200
+          method: jwt
+          role: gha-deploy
+          jwtGithubAudience: https://github.com/Thuycamxuc
+          secrets: |
+            kv/data/app/oracle-runtime username | DB_USER ;
+            kv/data/app/oracle-runtime password | DB_PASS
+
+      - name: Deploy Flask App Container with tmpfs Secrets
+        env:
+          DB_USER: ${{ steps.vault.outputs.DB_USER }}
+          DB_PASS: ${{ steps.vault.outputs.DB_PASS }}
+        run: |
+          echo "Xac thuc Vault OIDC thanh cong. DB_USER=${DB_USER}"
+          printf "DB_USER=%s\nDB_PASS=%s\nDB_DSN=192.168.2.131:1521/FREEPDB1\n" "$DB_USER" "$DB_PASS" > /dev/shm/oracle.env
+          chmod 0400 /dev/shm/oracle.env
+          docker rm -f flask-staging || true
+          docker run -d --name flask-staging -p 5000:5000 --env-file /dev/shm/oracle.env devsecops-oracle-app:staging
+          rm -f /dev/shm/oracle.env
+          sleep 3
+          curl -fsS -H "X-Request-ID: ci-run-${GITHUB_RUN_ID}" http://127.0.0.1:5000/employees
+
+  dast-zap:
+    name: Stage B - OWASP ZAP (DAST)
+    needs: deploy-staging
+    runs-on: self-hosted
+    steps:
+      - name: Run OWASP ZAP Baseline Scan
+        run: |
+          mkdir -p reports && chmod 777 reports
+          docker run --rm --network host -v "$(pwd)/reports:/zap/wrk:rw" \
+            ghcr.io/zaproxy/zaproxy:stable zap-baseline.py \
+            -t http://127.0.0.1:5000/employees -J zap.json || true
+
+      - name: Upload ZAP Report
+        uses: actions/upload-artifact@v4
+        with:
+          name: reports-zap
+          path: reports/zap.json
+
+  gate-3:
+    name: Gate 3 - DAST Verification
+    needs: dast-zap
+    runs-on: self-hosted
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: reports-zap
+          path: reports/
+
+      - name: Evaluate Gate 3 (gate.py)
+        run: python3 .security/gate.py gate-3
+
+      - name: Upload Gate 3 Decision
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: decision-gate-3
+          path: reports/decision-gate-3.json
+
+  release:
+    name: Release - Publish Approved Build
+    needs: gate-3
+    runs-on: self-hosted
+    steps:
+      - name: Finalize Release
+        run: |
+          echo "=== RELEASE APPROVED ==="
+          echo "Commit: ${GITHUB_SHA}"
+          echo "Run ID: ${GITHUB_RUN_ID}"
+          echo "Tat ca Gate 1, Gate 2, Gate 3 da dat (PASS)."

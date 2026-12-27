@@ -1,0 +1,2 @@
+-- Schema mẫu trên FREEPDB1 (APP_OWNER): EMPLOYEES, SALARIES, APP_USERS
+-- Đã khởi tạo trong bước PoC trên VM-APP
